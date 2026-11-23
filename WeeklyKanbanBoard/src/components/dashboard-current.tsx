@@ -24,11 +24,15 @@ const currentChartConfig = {
 interface DashboardCurrentProps {
   /** Selected current-task (wave1 track) period. */
   report: SnapshotRecord;
-  /** All current-task periods up to the selected one — the chart series. */
+  /** All current-task periods up to the selected one — the Wave1 series. */
   data: SnapshotRecord[];
+  /** Every period (both tracks) up to the selected one — regression quality
+   *  and screening started in the migration era, so their trend lines draw
+   *  from the full history instead of the new-task track alone. */
+  history: SnapshotRecord[];
 }
 
-export function DashboardCurrent({ report, data }: DashboardCurrentProps) {
+export function DashboardCurrent({ report, data, history }: DashboardCurrentProps) {
   const [screenView, setScreenView] = useState<"cumulative" | "breakdown">("cumulative");
   const [detailOpen, setDetailOpen] = useState(false);
   const [rulesOpen, setRulesOpen] = useState(false);
@@ -41,6 +45,20 @@ export function DashboardCurrent({ report, data }: DashboardCurrentProps) {
     wave1Percent: r.wave1Total ? round1((r.wave1Completed ?? 0) / r.wave1Total * 100) : null,
     screenPercent: r.screenTotal ? round1((r.screenCompleted ?? 0) / r.screenTotal * 100) : null,
   }));
+  // Screening trend anchored at the 10/19 kickoff (用户确认口径); the weekly
+  // totals before 11/12 are backfilled estimates — disclosed in the caption.
+  const screeningSeries = [
+    { time: Date.parse("2026-10-19"), screenCompleted: 0, screenTotal: report.screenTotal },
+    ...history.filter((r) => r.screenCompleted !== null),
+  ];
+  // 分类内訳 exists only where the document reported it (11/12 onward).
+  const breakdownSeries = history.filter((r) => r.screenDone !== null);
+  // Detail table: every period carrying new-task numbers, estimates included.
+  const tableRows = history.filter(
+    (r) => r.wave1Completed !== null || r.screenCompleted !== null,
+  );
+  // Screening totals on migration-era records are the backfilled estimates.
+  const isEstimate = (r: SnapshotRecord) => r.track === "migration" && r.screenCompleted !== null;
   const wave1Percent = series[series.length - 1]?.wave1Percent ?? null;
   const wave1Lead =
     wave1Percent !== null && report.wave1PlanPercent !== null
@@ -95,7 +113,7 @@ export function DashboardCurrent({ report, data }: DashboardCurrentProps) {
               {report.screenWeekNew !== null && <span> · 本周 +{report.screenWeekNew}{report.screenWeekPlan !== null ? ` / 计划 ${report.screenWeekPlan}` : ""} 件</span>}
               {weekAchievement !== null && <span className="text-muted-foreground">（达成 {weekAchievement}%）</span>}
             </div>
-            <div className="mt-1 text-xs text-muted-foreground">{screenRemaining !== null ? `待筛选 ${fmtInt(screenRemaining)} 件 · ` : ""}总量 {report.screenTotal !== null ? fmtInt(report.screenTotal) : "—"} 件</div>
+            <div className="mt-1 text-xs text-muted-foreground">10/19 启动 · {screenRemaining !== null ? `待筛选 ${fmtInt(screenRemaining)} 件 · ` : ""}总量 {report.screenTotal !== null ? fmtInt(report.screenTotal) : "—"} 件</div>
           </div>
           <div className="border-t border-border p-5 sm:border-l sm:border-t-0 md:p-6">
             <div className="text-sm text-muted-foreground">回归质量（{report.version || "本期"}）</div>
@@ -140,7 +158,7 @@ export function DashboardCurrent({ report, data }: DashboardCurrentProps) {
         <div role="img" aria-labelledby="screening-heading" aria-describedby="screening-summary" className="w-full">
           <ChartContainer config={currentChartConfig} className="h-[280px] w-full aspect-auto">
             {screenView === "cumulative" ? (
-              <AreaChart data={series} margin={{ top: 20, right: 25, bottom: 5, left: 0 }} accessibilityLayer>
+              <AreaChart data={screeningSeries} margin={{ top: 20, right: 25, bottom: 5, left: 0 }} accessibilityLayer>
                 <CartesianGrid vertical={false} stroke="var(--border)" strokeDasharray="3 4" />
                 <XAxis dataKey="time" type="number" scale="time" domain={["dataMin", "dataMax"]} tickFormatter={shortDate} {...axis} minTickGap={35} />
                 <YAxis domain={[0, report.screenTotal ?? "auto"]} tickCount={5} {...axis} width={46} />
@@ -149,7 +167,7 @@ export function DashboardCurrent({ report, data }: DashboardCurrentProps) {
                 <Area dataKey="screenCompleted" type="linear" stroke="var(--primary)" strokeWidth={3} fill="var(--primary)" fillOpacity={0.08} dot={{ r: 4, fill: "var(--primary)", strokeWidth: 0 }} activeDot={{ r: 6 }} isAnimationActive={false} />
               </AreaChart>
             ) : (
-              <BarChart data={series} margin={{ top: 12, right: 20, bottom: 5, left: 0 }} accessibilityLayer>
+              <BarChart data={breakdownSeries} margin={{ top: 12, right: 20, bottom: 5, left: 0 }} accessibilityLayer>
                 <CartesianGrid vertical={false} stroke="var(--border)" strokeDasharray="3 4" />
                 <XAxis dataKey="end" tickFormatter={(v: string) => v.slice(5)} {...axis} minTickGap={16} />
                 <YAxis allowDecimals={false} {...axis} width={42} />
@@ -163,15 +181,16 @@ export function DashboardCurrent({ report, data }: DashboardCurrentProps) {
         </div>
         <div className="mt-4 flex flex-wrap justify-between gap-2 border-t border-border pt-4 text-xs text-muted-foreground">
           {screenView === "breakdown" ? <span className="flex items-center gap-4"><span className="flex items-center gap-2"><span className="h-2 w-2 rounded-sm bg-chart-3" />已有自动化</span><span className="flex items-center gap-2"><span className="h-2 w-2 rounded-sm bg-chart-5" />可自动化</span><span className="flex items-center gap-2"><span className="h-2 w-2 rounded-sm bg-muted-foreground" />排除（不可自动化）</span></span> : <span aria-hidden="true" />}
-          <span>用例总量 {report.screenTotal !== null ? fmtInt(report.screenTotal) : "—"} 件 · 优先采用「自动化筛选进度」表数值</span>
+          <span>{screenView === "cumulative" ? "10/19 启动；11/12 前每周数值为按进度估算回填 · " : ""}用例总量 {report.screenTotal !== null ? fmtInt(report.screenTotal) : "—"} 件 · 优先采用「自动化筛选进度」表数值</span>
         </div>
       </section>
 
-      <QualitySection report={report} data={data} />
+      {/* 回归质量自迁移期结束后不再报告 Selenium（历史视角保留该曲线）。 */}
+      <QualitySection report={report} data={history} showSelenium={false} />
 
       <Collapsible open={detailOpen} onOpenChange={setDetailOpen} className="mb-5 rounded-xl border border-border bg-card">
-        <CollapsibleTrigger asChild><Button variant="ghost" className="h-auto w-full justify-between p-5 text-foreground"><span className="font-semibold">报告数据明细 · {data.length} 期</span><ChevronDown aria-hidden="true" className={`size-4 transition-transform ${detailOpen ? "rotate-180" : ""}`} /></Button></CollapsibleTrigger>
-        <CollapsibleContent><div className="overflow-x-auto border-t border-border"><table className="w-full min-w-[1050px] text-left text-xs tabular-nums"><caption className="px-5 py-3 text-left text-muted-foreground">当前任务与质量图表的完整数值；Wave1单位为件，筛选累计/本周单位为件，通过率单位为%。</caption><thead className="bg-muted text-foreground"><tr>{["报告期末", "阶段", "Wave1", "Wave1予定", "筛选累计", "本周筛选", "Server GUI", "Web GUI", "API", "评估版本"].map((h) => <th key={h} scope="col" className="whitespace-nowrap px-4 py-3 font-medium">{h}</th>)}</tr></thead><tbody>{data.map((r) => <tr key={r.id} className="border-t border-border"><th scope="row" className="whitespace-nowrap px-4 py-3 font-medium">{r.end}</th><td className="px-4 py-3">{r.phase}</td><td className="px-4 py-3">{r.wave1Completed !== null && r.wave1Total !== null ? `${r.wave1Completed} / ${r.wave1Total}` : "—"}</td><td className="px-4 py-3">{r.wave1PlanPercent !== null ? `${r.wave1PlanPercent}%` : "—"}</td><td className="px-4 py-3">{r.screenCompleted !== null && r.screenTotal !== null ? `${r.screenCompleted} / ${fmtInt(r.screenTotal)}` : "—"}</td><td className="px-4 py-3">{r.screenWeekNew !== null ? `+${r.screenWeekNew}${r.screenWeekPlan !== null ? ` / ${r.screenWeekPlan}` : ""}` : "—"}</td><td className="px-4 py-3">{fmtPct(r.server)}</td><td className="px-4 py-3">{fmtPct(r.web)}</td><td className="px-4 py-3">{fmtPct(r.api)}</td><td className="whitespace-nowrap px-4 py-3 font-mono">{r.version}</td></tr>)}</tbody></table></div></CollapsibleContent>
+        <CollapsibleTrigger asChild><Button variant="ghost" className="h-auto w-full justify-between p-5 text-foreground"><span className="font-semibold">报告数据明细 · {tableRows.length} 期</span><ChevronDown aria-hidden="true" className={`size-4 transition-transform ${detailOpen ? "rotate-180" : ""}`} /></Button></CollapsibleTrigger>
+        <CollapsibleContent><div className="overflow-x-auto border-t border-border"><table className="w-full min-w-[1050px] text-left text-xs tabular-nums"><caption className="px-5 py-3 text-left text-muted-foreground">当前任务与质量图表的完整数值；≈ 前缀为迁移期按进度估算回填的筛选值（11/12 起为文档确认值）；Wave1单位为件，筛选累计/本周单位为件，通过率单位为%。</caption><thead className="bg-muted text-foreground"><tr>{["报告期末", "阶段", "Wave1", "Wave1予定", "筛选累计", "本周筛选", "Server GUI", "Web GUI", "API", "评估版本"].map((h) => <th key={h} scope="col" className="whitespace-nowrap px-4 py-3 font-medium">{h}</th>)}</tr></thead><tbody>{tableRows.map((r) => <tr key={r.id} className="border-t border-border"><th scope="row" className="whitespace-nowrap px-4 py-3 font-medium">{r.end}</th><td className="px-4 py-3">{r.phase}</td><td className="px-4 py-3">{r.wave1Completed !== null && r.wave1Total !== null ? `${r.wave1Completed} / ${r.wave1Total}` : "—"}</td><td className="px-4 py-3">{r.wave1PlanPercent !== null ? `${r.wave1PlanPercent}%` : "—"}</td><td className="px-4 py-3">{r.screenCompleted !== null && r.screenTotal !== null ? `${isEstimate(r) ? "≈" : ""}${r.screenCompleted} / ${fmtInt(r.screenTotal)}` : "—"}</td><td className="px-4 py-3">{r.screenWeekNew !== null ? `+${r.screenWeekNew}${r.screenWeekPlan !== null ? ` / ${r.screenWeekPlan}` : ""}` : "—"}</td><td className="px-4 py-3">{fmtPct(r.server)}</td><td className="px-4 py-3">{fmtPct(r.web)}</td><td className="px-4 py-3">{fmtPct(r.api)}</td><td className="whitespace-nowrap px-4 py-3 font-mono">{r.version}</td></tr>)}</tbody></table></div></CollapsibleContent>
       </Collapsible>
 
       <Collapsible id="methodology" open={rulesOpen} onOpenChange={setRulesOpen} className="rounded-xl border border-border bg-card">
@@ -179,7 +198,7 @@ export function DashboardCurrent({ report, data }: DashboardCurrentProps) {
         <CollapsibleContent><dl className="grid gap-5 border-t border-border p-5 text-sm md:grid-cols-2">
           <div><dt className="mb-2 font-semibold">任务轨道</dt><dd className="leading-7">266件迁移任务已完结并归档至「历史 · 266迁移」视角（点击页头切换查看）。本视角统计进行中的 Expansion Wave1 与用例筛选两条任务；回归质量两条轨道均按周记录，互不混算。</dd></div>
           <div><dt className="mb-2 font-semibold">Wave1口径</dt><dd className="leading-7">17件为已选定的「未自动化且可实现自动化」Case；完成口径为Playwright脚本作成完成件数。予定%取各期文档「実績/予定」标注，进度条刻线画在该期予定位置；超前/落后为実績与予定之差。</dd></div>
-          <div><dt className="mb-2 font-semibold">筛选口径</dt><dd className="leading-7">用例总量 {report.screenTotal !== null ? fmtInt(report.screenTotal) : "—"} 件为用户提供的全体用例数；「已有自动化」单列，「可自动化」为新增自动化候选，「排除」为不可自动化。数值优先采用文档「自动化筛选进度」表，与正文冲突时以表为准并提示。</dd></div>
+          <div><dt className="mb-2 font-semibold">筛选口径</dt><dd className="leading-7">用例总量 {report.screenTotal !== null ? fmtInt(report.screenTotal) : "—"} 件为用户提供的全体用例数，筛选自10/19启动；10/22–11/05 三期（≈50/≈160/≈270）为按约120件/周节奏估算回填，11/12 起（386、506）为文档确认值。「已有自动化」单列，「可自动化」为新增自动化候选，「排除」为不可自动化；分类内訳仅有文档报告的期间提供。数值优先采用「自动化筛选进度」表。</dd></div>
           <div><dt className="mb-2 font-semibold">K6与备注</dt><dd className="leading-7">K6性能テスト暂无周度数值指标，不做统计卡；进度随各期报告备注更新（本期：Case10追加与テスト実行UI改善实施中）。</dd></div>
           <div><dt className="mb-2 font-semibold">数据版本</dt><dd className="leading-7">内置基线含迁移全史与Wave1各确认期。通过页头「更新 PDCA」放入周报文档（Excel / CSV / PDF / 文本 / JSON）并确认，即可新增或替换报告期；导入数据保存在本机浏览器，可随时一键恢复内置基线。</dd></div>
         </dl></CollapsibleContent>

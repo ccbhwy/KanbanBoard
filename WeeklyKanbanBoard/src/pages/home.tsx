@@ -64,7 +64,11 @@ export function HomePage() {
       ) : view === "history" ? (
         <DashboardHistory report={report} data={data} final={scoped[scoped.length - 1]} />
       ) : (
-        <DashboardCurrent report={report} data={data} />
+        <DashboardCurrent
+          report={report}
+          data={data}
+          history={snapshots.filter((r) => r.time <= report.time)}
+        />
       )}
     </section>
   );

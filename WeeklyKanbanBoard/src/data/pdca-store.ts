@@ -69,7 +69,10 @@ export const baselineSnapshots: SnapshotRecord[] = reportSnapshots.map(
   }),
 );
 
-const STORAGE_KEY = "flux-pdca-user-snapshots-v1";
+// v2: the baseline now covers 2026-11-12/19 with new-task fields, so older
+// v1 imports (same periods, pre-track format) are superseded — start fresh
+// instead of letting sparse v1 records shadow the richer baseline.
+const STORAGE_KEY = "flux-pdca-user-snapshots-v2";
 
 // ---------------------------------------------------------------------------
 // Tiny external store over localStorage. `useSyncExternalStore` requires a
@@ -227,9 +230,13 @@ const draftTrack = (draft: ParsedDraft): PdcaTrack =>
 export function draftToRecord(
   draft: ParsedDraft,
   prev: SnapshotRecord | null,
+  /** Latest prior period regardless of track — quality regression runs
+   *  across the migration→new-task boundary, so serverDelta, targets and
+   *  case-count inheritance follow it, not the same-track prev. */
+  qualityPrev: SnapshotRecord | null = prev,
 ): SnapshotRecord | null {
   const end = draft.end;
-  const total = draft.total ?? prev?.total;
+  const total = draft.total ?? qualityPrev?.total;
   const completed = draft.completed;
   if (!end || total === undefined || completed === undefined) return null;
 
@@ -246,8 +253,8 @@ export function draftToRecord(
       : (draft.increment ?? (prev ? Math.max(completed - prev.completed, 0) : null));
   const server = draft.server ?? null;
   const serverDelta =
-    server !== null && prev?.server !== undefined && prev.server !== null
-      ? round1(server - prev.server)
+    server !== null && qualityPrev?.server !== undefined && qualityPrev.server !== null
+      ? round1(server - qualityPrev.server)
       : null;
   const periodNoteParts: string[] = [];
   if (draft.periodNote) periodNoteParts.push(draft.periodNote);
@@ -269,17 +276,17 @@ export function draftToRecord(
     server,
     web: draft.web ?? null,
     api: draft.api ?? null,
-    guiTarget: draft.guiTarget ?? prev?.guiTarget ?? 90,
-    apiTarget: draft.apiTarget ?? prev?.apiTarget ?? 100,
+    guiTarget: draft.guiTarget ?? qualityPrev?.guiTarget ?? 90,
+    apiTarget: draft.apiTarget ?? qualityPrev?.apiTarget ?? 100,
     total,
     serverDelta,
     seleniumCases: draft.seleniumCases ?? null,
     serverCases: draft.serverCases ?? completed,
-    webCases: draft.webCases ?? prev?.webCases ?? null,
-    version: draft.version ?? prev?.version ?? "",
+    webCases: draft.webCases ?? qualityPrev?.webCases ?? null,
+    version: draft.version ?? qualityPrev?.version ?? "",
     periodNote: periodNoteParts.join("；"),
     time,
-    serverGuiTarget: draft.serverGuiTarget ?? prev?.serverGuiTarget ?? 90,
+    serverGuiTarget: draft.serverGuiTarget ?? qualityPrev?.serverGuiTarget ?? 90,
     wave1Completed: draft.wave1Completed ?? null,
     wave1Total: draft.wave1Total ?? null,
     wave1PlanPercent: draft.wave1PlanPercent ?? null,
@@ -317,14 +324,13 @@ export function applyDrafts(drafts: ParsedDraft[]): {
     // before this one (taking earlier drafts of this run into account) —
     // archived migration totals must not leak into the new-task track.
     const track = draftTrack(draft);
-    const priorRecords = [
-      ...merged,
-      ...records,
-    ]
-      .filter((r) => r.end < id && r.track === track)
+    const priorAll = [...merged, ...records].filter((r) => r.end < id);
+    const priorRecords = priorAll
+      .filter((r) => r.track === track)
       .sort((a, b) => a.time - b.time);
     const prev = priorRecords[priorRecords.length - 1] ?? null;
-    const record = draftToRecord(draft, prev);
+    const qualityPrev = [...priorAll].sort((a, b) => a.time - b.time).pop() ?? null;
+    const record = draftToRecord(draft, prev, qualityPrev);
     if (!record) continue;
     if (merged.some((r) => r.id === id) || overridden.has(id)) {
       replacedIds.push(id);
