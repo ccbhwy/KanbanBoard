@@ -6,9 +6,9 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "check": "bun run --parallel typecheck build:check lint",
+    "check": "tsc -p tsconfig.app.json --noEmit && vite build && eslint .",
     "typecheck": "tsc -p tsconfig.app.json --noEmit",
-    "build:check": "VITE_CHECK_MODE=true vite build",
+    "build:check": "vite build",
     "lint": "eslint .",
     "preview": "vite preview"
   },

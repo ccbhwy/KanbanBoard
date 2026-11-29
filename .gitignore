@@ -15,6 +15,9 @@ dist/
 .DS_Store
 Thumbs.db
 
+# Tooling session state (ZCode local plans/state)
+.zcode/
+
 # Local test/inspection helpers & real company data (never commit)
 /*.xlsx
 scripts/
