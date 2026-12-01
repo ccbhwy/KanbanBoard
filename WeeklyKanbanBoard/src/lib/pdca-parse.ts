@@ -193,6 +193,97 @@ function dateToIso(v: unknown, warnings: string[]): string | undefined {
   return undefined;
 }
 
+// ------------------------------------------------------- regression lines ---
+type RegressionKind = "server" | "web";
+
+interface RegressionLineMetrics {
+  rate?: number;
+  cases?: number;
+  warnings: string[];
+}
+
+const REGRESSION_LABEL: Record<RegressionKind, { re: RegExp; text: string }> = {
+  server: {
+    re: /(?:playwright\s*)?server(?:\s*gui)?(?!\s*api)/i,
+    text: "Server GUI",
+  },
+  web: {
+    re: /(?:playwright\s*)?web(?:\s*gui)?/i,
+    text: "Web GUI",
+  },
+};
+
+/**
+ * Daily regression reports often put several metrics on one line:
+ *   Server GUI 运行case 280, 通过:264, faill:16, 通过率 94.3%
+ * Accept the common Chinese/English labels (including the observed `faill`
+ * typo), prefer an explicit pass rate, and derive it from the counts only when
+ * the report does not supply one.
+ */
+function parseRegressionLine(
+  line: string,
+  kind: RegressionKind,
+): RegressionLineMetrics | null {
+  const label = REGRESSION_LABEL[kind];
+  if (!label.re.test(line) || /\bselenium\b/i.test(line)) return null;
+  if (!/(?:运行|执行|用例|cases?|通过|faill?|fail(?:ed|ure)?|失败|不通过|pass(?:ed)?|pass\s*rate)/i.test(line)) {
+    return null;
+  }
+
+  const numberAfter = (re: RegExp): number | undefined => {
+    const match = line.match(re);
+    return match ? Number(match[1]) : undefined;
+  };
+  const reportedCases =
+    numberAfter(/(?:运行|执行)?\s*(?:case|cases|用例)(?:数)?\s*[:：=]?\s*(\d+)/i) ??
+    numberAfter(/(\d+)\s*(?:cases?|用例)/i);
+  const passed =
+    numberAfter(/(?<!不)通过(?:数)?\s*[:：=]?\s*(\d+)/) ??
+    numberAfter(/\bpass(?:ed)?\s*[:：=]?\s*(\d+)/i);
+  const failed = numberAfter(
+    /(?:faill?|fail(?:ed|ure)?|失败|不通过)\s*[:：=]?\s*(\d+)/i,
+  );
+  const explicitRate = numberAfter(
+    /(?:通过率|pass\s*rate)\s*[:：=]?\s*(\d+(?:\.\d+)?)\s*%?/i,
+  );
+  const executedCases =
+    reportedCases ??
+    (passed !== undefined && failed !== undefined ? passed + failed : undefined);
+  const warnings: string[] = [];
+
+  if (
+    reportedCases !== undefined &&
+    passed !== undefined &&
+    failed !== undefined &&
+    reportedCases !== passed + failed
+  ) {
+    warnings.push(
+      `${label.text} 运行case ${reportedCases} 与通过+失败 ${passed + failed} 不一致，请核对。`,
+    );
+  }
+
+  let rate = explicitRate;
+  if (rate === undefined && passed !== undefined && executedCases && executedCases > 0) {
+    rate = round1((passed / executedCases) * 100);
+  }
+  if (rate === undefined && (passed !== undefined || reportedCases !== undefined)) {
+    warnings.push(`${label.text} 未提供通过率，且无法根据通过/失败数计算。`);
+  }
+  if (rate !== undefined && passed !== undefined && executedCases && executedCases > 0) {
+    const calculated = round1((passed / executedCases) * 100);
+    // A tenth of a point can be a truncation/rounding difference; only flag
+    // discrepancies large enough to indicate a different denominator or typo.
+    if (Math.abs(rate - calculated) > 0.2) {
+      warnings.push(
+        `${label.text} 通过率 ${rate}% 与通过数计算值 ${calculated}% 不一致，已采用明确填写的通过率。`,
+      );
+    }
+  }
+
+  if (rate === undefined && executedCases === undefined) return null;
+  return { rate, cases: executedCases, warnings };
+}
+
 // ------------------------------------------------------------ text parsing ---
 /**
  * Line-oriented label/value scan used for PDF and plain-text reports. Each
@@ -275,6 +366,17 @@ export function parsePdcaText(text: string, source: string): ParseResult {
       if (totalOnly) draftForLine().total = Number(totalOnly[1]);
     }
 
+    // Daily Server/Web regression lines carry counts and a pass rate on the
+    // same line, so handle them before the simple "GUI <percent>" pairs.
+    for (const kind of ["server", "web"] as const) {
+      const metrics = parseRegressionLine(line, kind);
+      if (!metrics) continue;
+      const d = draftForLine();
+      if (metrics.rate !== undefined) d[kind] = metrics.rate;
+      if (metrics.cases !== undefined) d[`${kind}Cases`] = metrics.cases;
+      warnings.push(...metrics.warnings);
+    }
+
     const simplePairs: Array<[RegExp, keyof ParsedDraft]> = [
       [/(?:总量完成率|完成率)[：:=]?\s*([\d.]+)\s*%?/, "completionPercent"],
       [/(?:剩余|尚未完成)[：:=]?\s*(\d+)/, "remaining"],
@@ -282,7 +384,7 @@ export function parsePdcaText(text: string, source: string): ParseResult {
       [/Selenium(?:\s*Server)?(?:\s*GUI)?[：:=]?\s*([\d.]+)\s*%?/i, "selenium"],
       [/Server\s*GUI[：:=]?\s*([\d.]+)\s*%?/i, "server"],
       [/Web\s*GUI[：:=]?\s*([\d.]+)\s*%?/i, "web"],
-      [/(?:Server\s*API|API)[：:=]?\s*([\d.]+)\s*%?/i, "api"],
+      [/(?:Server\s*API|API)(?:\s*通过率)?[：:=]?\s*([\d.]+)\s*%?/i, "api"],
       [/(?:Server\s*GUI\s*目标|Server\s*目标)[：:=]?\s*([\d.]+)\s*%?/i, "serverGuiTarget"],
       [/(?:Web\s*GUI\s*目标|Web\s*目标|GUI\s*目标)[：:=]?\s*([\d.]+)\s*%?/i, "guiTarget"],
       [/API\s*目标[：:=]?\s*([\d.]+)\s*%?/i, "apiTarget"],
@@ -1024,16 +1126,33 @@ export async function parsePdcaFile(file: File): Promise<ParseResult> {
   }
 }
 
-/** Which required fields a draft is missing — drives the review UI. The
- *  migration track needs the cumulative/total pair; the new-task track needs
- *  at least one Wave1 or screening number instead. */
+/** Which required fields a draft is missing — drives the review UI. Migration
+ *  reports need the cumulative/total pair; new-task reports need Wave1 or
+ *  screening progress. A report containing only regression quality is also
+ *  valid on either track: the store inherits the previous period's task
+ *  progress instead of resetting it. */
 export function draftGaps(draft: ParsedDraft): string[] {
   const gaps: string[] = [];
   if (!draft.end) gaps.push("报告期末");
+  const hasQualityRate = [
+    draft.server,
+    draft.web,
+    draft.api,
+    draft.selenium,
+  ].some((value) => typeof value === "number");
+  const hasMigrationProgress =
+    draft.completed !== undefined || draft.total !== undefined;
+
   if (draft.track === "wave1") {
-    if (draft.wave1Completed === undefined && draft.screenCompleted === undefined) {
-      gaps.push("Wave1/筛选进度");
+    if (
+      draft.wave1Completed === undefined &&
+      draft.screenCompleted === undefined &&
+      !hasQualityRate
+    ) {
+      gaps.push("Wave1/筛选进度或回归质量");
     }
+  } else if (!hasMigrationProgress && hasQualityRate) {
+    // Pure regression-quality update — no cumulative/total required.
   } else {
     if (draft.completed === undefined) gaps.push("累计完成");
     if (draft.total === undefined) gaps.push("总量");

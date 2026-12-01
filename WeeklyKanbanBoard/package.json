@@ -8,6 +8,7 @@
     "build": "vite build",
     "check": "tsc -p tsconfig.app.json --noEmit && vite build && eslint .",
     "typecheck": "tsc -p tsconfig.app.json --noEmit",
+    "test": "node --import jiti/register --test tests/*.test.ts",
     "build:check": "vite build",
     "lint": "eslint .",
     "preview": "vite preview"

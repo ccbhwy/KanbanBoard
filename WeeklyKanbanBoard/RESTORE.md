@@ -13,8 +13,9 @@
 | **当前任务**（默认） | `wave1` | Expansion Wave1 脚本作成（実績 vs 予定）、用例自动化筛选（累计/分类内訳）、回归质量（Server/Web/API，两轨道均持续记录） |
 | **历史 · 266迁移** | `migration` | 原迁移仪表盘全部内容 + 「已完结」徽章；点击才显示 |
 
-每期报告按内容自动归轨：解析出 Wave1 / 筛选数值即归 `wave1`，否则归 `migration`。
-增量（`increment`）等迁移口径只在同轨道内推导；K6 无周度数值，仅进报告备注。
+每期报告按内容自动归轨：解析出 Wave1 / 筛选数值即归 `wave1`；含累计 / 总量的迁移报告归
+`migration`；**纯回归质量报告**按日期继承上一期轨道（当前任务期导入即归 `wave1`），无需重复
+填写累计 / 总量。增量（`increment`）等迁移口径只在同轨道内推导；K6 无周度数值，仅进报告备注。
 
 ## 启动
 
@@ -38,8 +39,24 @@ npm run dev     # http://127.0.0.1:5173/
 | 格式 | 说明 |
 | --- | --- |
 | `.xlsx` `.xls` `.csv` | 表头表格式（报告期末/阶段/累计/总量/完成率/剩余/新增/Selenium/Server GUI/Web GUI/API/目标/评估版本/备注）、“标签：值”键值式，或**「週次PDCA」版式**（见下） |
-| `.pdf` `.txt` `.md` | 按“报告期：… / 累计完成 272/280 / Server GUI 98.9%”等指标行扫描 |
+| `.pdf` `.txt` `.md` | 按“报告期：… / 累计完成 272/280 / Server GUI 98.9%”等指标行扫描；也支持下面的每日回归质量文本 |
 | `.json` | 快照对象或数组（字段名可用中文或 `end/completed/total/server/...`） |
+
+**纯回归质量文本**（当前任务期可直接粘贴，无需累计 / 总量）：
+
+```text
+报告日期：2026-11/30
+Server GUI 运行case 280 , 通过:264,faill:16, 通过率 94.3%
+Web GUI 运行case 161 , 通过:136,faill:25, 通过率 84.5%
+报告日期：2026-12/1
+Server GUI 运行case 280 , 通过:264,faill:16, 通过率 94.3%
+Web GUI 运行case 161 , 通过:154,faill:7, 通过率 95.6%
+```
+
+- 日期支持 `2026-11-30`、`2026-11/30`、`2026/11/30` 等写法。
+- `运行case / 用例 / cases` 识别为用例数；`通过` 识别为通过数；`fail / faill / 失败 / 不通过`
+  均识别为失败数。明确填写通过率时以通过率为准，未填写时按 `通过数 ÷ 运行case` 计算。
+- 纯回归质量报告会继承上一期的任务进度、目标线与版本；未提供的质量指标保持“未提供”，不补零。
 
 **「週次PDCA」版式**（Flux 自動化評価PDCA 周报的 Sheet1）：识别 `<Ｐ><Ｄ><Ｃ><Ａ>` 表头、
 総括定量サマリー（`Flux Server（GUI…）Playwright：266件、通過率 95.6%（実績）/100%（計画）`）、
@@ -91,6 +108,5 @@ C 列 KPI 跟踪块与 `Server移行完了率：266/266`。规则：
 - `src/components/ui/*` — 复原缺失的 shadcn 组件（button/select/chart/collapsible/alert-dialog/dialog/skeleton/sonner）
 - `src/pages/home.tsx` — 看板页容器（视角切换 + 按 track 过滤报告期）
 
-测试样例在 `../samples/`（xlsx + 文本各一份），`dev-samples/` 供开发期解析实测。
-解析回归验证：`node node_modules/jiti/lib/jiti-cli.mjs ../scripts/test-wave1-parse.ts`
-（直跑真实 TS 解析器，断言 20261119/20261112 两期 Wave1/筛选数值与旧样例归轨）。
+测试样例在 `dev-samples/`（xlsx）；解析回归验证：`npm test`
+（直跑真实 TS 解析器与快照存储，覆盖每日回归质量文本、`faill` 容错、通过率计算、纯质量更新继承与旧格式兼容）。

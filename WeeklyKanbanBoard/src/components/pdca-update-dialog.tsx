@@ -95,15 +95,21 @@ export function PdcaUpdateDialog() {
     if (!drafts.length) return;
     const { records, replacedIds } = applyDrafts(drafts);
     const latest = records[records.length - 1];
-    // Headline metric follows the track: migration eras count 累计/总量,
-    // new-task eras lead with Wave1 / screening progress.
+    const latestDraft = drafts[drafts.length - 1];
+    // Headline metric follows the submitted report: task reports lead with
+    // Wave1/screening, while quality-only reports confirm the parsed rates.
     const parts: string[] = [];
-    if (latest.wave1Completed !== null && latest.wave1Total !== null) {
-      parts.push(`Wave1 ${latest.wave1Completed}/${latest.wave1Total}`);
+    if (latestDraft.wave1Completed !== undefined || latestDraft.screenCompleted !== undefined) {
+      if (latest.wave1Completed !== null && latest.wave1Total !== null) {
+        parts.push(`Wave1 ${latest.wave1Completed}/${latest.wave1Total}`);
+      }
+      if (latest.screenCompleted !== null && latest.screenTotal !== null) {
+        parts.push(`筛选 ${latest.screenCompleted}/${latest.screenTotal}`);
+      }
     }
-    if (latest.screenCompleted !== null && latest.screenTotal !== null) {
-      parts.push(`筛选 ${latest.screenCompleted}/${latest.screenTotal}`);
-    }
+    if (typeof latestDraft.server === "number") parts.push(`Server ${fmtPct(latestDraft.server)}`);
+    if (typeof latestDraft.web === "number") parts.push(`Web ${fmtPct(latestDraft.web)}`);
+    if (typeof latestDraft.api === "number") parts.push(`API ${fmtPct(latestDraft.api)}`);
     const headline = parts.length
       ? parts.join(" · ")
       : `${latest.completed}/${latest.total} 件`;
@@ -177,7 +183,7 @@ export function PdcaUpdateDialog() {
               <FileUp aria-hidden="true" className="size-8 text-muted-foreground" />
               <span className="block text-sm font-medium">拖入 PDCA 文档，或点击选择文件</span>
               <span className="block text-xs text-muted-foreground">
-                识别“报告期 / 累计 / 总量 / 完成率 / 新增 / Selenium / Server GUI / Web GUI / API / 目标 / 评估版本”等指标
+                识别“报告日期 / 累计 / 总量 / 完成率 / Server GUI / Web GUI / API / 运行case / 通过 / 失败 / 通过率 / 目标 / 评估版本”等指标
               </span>
             </button>
             <input
@@ -201,10 +207,13 @@ export function PdcaUpdateDialog() {
                 id="pdca-paste"
                 value={pasted}
                 onChange={(e) => setPasted(e.target.value)}
-                rows={4}
-                placeholder={"例：\n报告期：2026-11-12\n累计完成 266/266，完成率 100.0%\nServer GUI 98.2%，Web GUI 91.0%，API 100%"}
+                rows={6}
+                placeholder={"例：\n报告日期：2026-11/30\nServer GUI 运行case 280，通过:264，faill:16，通过率 94.3%\nWeb GUI 运行case 161，通过:136，faill:25，通过率 84.5%"}
                 className="min-h-20 rounded-md border border-input bg-transparent px-3 py-2 text-sm shadow-xs placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-[3px] focus-visible:outline-none"
               />
+              <p className="text-xs leading-5 text-muted-foreground">
+                仅回归质量也可录入：报告日期 + Server/Web GUI 通过率即可，无需累计/总量。日期支持 2026-11-30 或 2026-11/30；运行case、通过数与失败数（fail / faill / 失败）会一并识别，未填写通过率时按“通过数 ÷ 运行case”计算。
+              </p>
               <Button size="sm" variant="secondary" onClick={parseText} disabled={!pasted.trim()} className="justify-self-start">
                 解析文本
               </Button>
@@ -288,7 +297,11 @@ export function PdcaUpdateDialog() {
                         </td>
                         <td className="px-2 py-2">{d.phase ?? "—"}</td>
                         <td className="px-2 py-2 tabular-nums">
-                          {d.completed ?? "?"} / {d.total ?? "?"}
+                          {d.completed === undefined && d.total === undefined ? (
+                            <span className="text-muted-foreground">沿用上期</span>
+                          ) : (
+                            <>{d.completed ?? "?"} / {d.total ?? "?"}</>
+                          )}
                         </td>
                         <td className="px-2 py-2">
                           {d.wave1Completed !== undefined || d.screenCompleted !== undefined ? (
@@ -309,8 +322,18 @@ export function PdcaUpdateDialog() {
                           )}
                         </td>
                         <td className="px-2 py-2 tabular-nums">{fmtPct(d.completionPercent)}</td>
-                        <td className="px-2 py-2 tabular-nums">{fmtPct(d.server)}</td>
-                        <td className="px-2 py-2 tabular-nums">{fmtPct(d.web)}</td>
+                        <td className="px-2 py-2 tabular-nums">
+                          <div>{fmtPct(d.server)}</div>
+                          {d.serverCases !== undefined && (
+                            <div className="text-muted-foreground">{d.serverCases} 例</div>
+                          )}
+                        </td>
+                        <td className="px-2 py-2 tabular-nums">
+                          <div>{fmtPct(d.web)}</div>
+                          {d.webCases !== undefined && (
+                            <div className="text-muted-foreground">{d.webCases} 例</div>
+                          )}
+                        </td>
                         <td className="px-2 py-2 tabular-nums">{fmtPct(d.api)}</td>
                         <td className="px-2 py-2 font-mono">{d.version || "—"}</td>
                       </tr>
@@ -319,11 +342,9 @@ export function PdcaUpdateDialog() {
                 </tbody>
               </table>
             </div>
-            {result.drafts.some((d) => draftGaps(d).length > 0) && (
-              <p className="text-xs text-muted-foreground">
-                标记为“未识别”或缺少必需指标的报告期无法应用（迁移轨道：累计/总量；新任务轨道：Wave1或筛选进度），已排除在更新之外。
-              </p>
-            )}
+            <p className="text-xs leading-5 text-muted-foreground">
+              纯回归质量报告只需“报告日期 + Server/Web/API 任一通过率”，无需累计/总量；任务进度、目标线与版本沿用上一期，未提供的指标不补零。缺少必需指标的报告期无法应用（迁移轨道：累计/总量；新任务轨道：Wave1、筛选进度或回归质量）。
+            </p>
           </div>
         )}
 

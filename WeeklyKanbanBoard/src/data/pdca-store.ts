@@ -219,13 +219,21 @@ const nextDay = (iso: string) => {
   return new Date(t).toISOString().slice(0, 10);
 };
 
-/** Which task track a parsed period belongs to — the parser sets it once any
- *  Wave1/screening number is found; older callers may omit it. */
-const draftTrack = (draft: ParsedDraft): PdcaTrack =>
+/** Which task track a parsed period belongs to. Wave1/screening numbers mark
+ *  the current task; cumulative/total numbers mark a migration report. A pure
+ *  regression-quality update inherits the track of the latest prior period so
+ *  daily quality entries before/after the task boundary land in the right
+ *  view without demanding unrelated migration fields. */
+const draftTrack = (
+  draft: ParsedDraft,
+  fallback: PdcaTrack = "migration",
+): PdcaTrack =>
   draft.track ??
   (draft.wave1Completed !== undefined || draft.screenCompleted !== undefined
     ? "wave1"
-    : "migration");
+    : draft.completed !== undefined || draft.total !== undefined
+      ? "migration"
+      : fallback);
 
 export function draftToRecord(
   draft: ParsedDraft,
@@ -236,11 +244,19 @@ export function draftToRecord(
   qualityPrev: SnapshotRecord | null = prev,
 ): SnapshotRecord | null {
   const end = draft.end;
-  const total = draft.total ?? qualityPrev?.total;
-  const completed = draft.completed;
+  const fallbackTrack =
+    qualityPrev?.track ??
+    (draft.completed === undefined && draft.total === undefined
+      ? "wave1"
+      : "migration");
+  const track = draftTrack(draft, fallbackTrack);
+  const total = draft.total ?? qualityPrev?.total ?? prev?.total;
+  // Pure regression-quality reports do not repeat cumulative migration
+  // numbers; inherit them from the previous period instead of rejecting the
+  // update or resetting the current task's progress.
+  const completed = draft.completed ?? prev?.completed ?? qualityPrev?.completed;
   if (!end || total === undefined || completed === undefined) return null;
 
-  const track = draftTrack(draft);
   const time = Date.parse(end);
   const start = draft.start ?? (prev ? nextDay(prev.end) : end);
   const completionPercent =
@@ -258,6 +274,14 @@ export function draftToRecord(
       : null;
   const periodNoteParts: string[] = [];
   if (draft.periodNote) periodNoteParts.push(draft.periodNote);
+  if (
+    draft.completed === undefined &&
+    draft.total === undefined &&
+    draft.wave1Completed === undefined &&
+    draft.screenCompleted === undefined
+  ) {
+    periodNoteParts.push("仅更新回归质量，任务进度沿用上期。");
+  }
   if (draft.phase && prev?.phase && draft.phase !== prev.phase) {
     periodNoteParts.push(`阶段进入${draft.phase}`);
   }
@@ -281,22 +305,25 @@ export function draftToRecord(
     total,
     serverDelta,
     seleniumCases: draft.seleniumCases ?? null,
-    serverCases: draft.serverCases ?? completed,
-    webCases: draft.webCases ?? qualityPrev?.webCases ?? null,
+    serverCases:
+      draft.serverCases ?? prev?.serverCases ?? qualityPrev?.serverCases ?? completed,
+    webCases: draft.webCases ?? prev?.webCases ?? qualityPrev?.webCases ?? null,
     version: draft.version ?? qualityPrev?.version ?? "",
     periodNote: periodNoteParts.join("；"),
     time,
     serverGuiTarget: draft.serverGuiTarget ?? qualityPrev?.serverGuiTarget ?? 90,
-    wave1Completed: draft.wave1Completed ?? null,
-    wave1Total: draft.wave1Total ?? null,
-    wave1PlanPercent: draft.wave1PlanPercent ?? null,
-    screenCompleted: draft.screenCompleted ?? null,
-    screenTotal: draft.screenTotal ?? null,
-    screenWeekNew: draft.screenWeekNew ?? null,
-    screenWeekPlan: draft.screenWeekPlan ?? null,
-    screenDone: draft.screenDone ?? null,
-    screenAutomatable: draft.screenAutomatable ?? null,
-    screenExcluded: draft.screenExcluded ?? null,
+    wave1Completed: draft.wave1Completed ?? prev?.wave1Completed ?? null,
+    wave1Total: draft.wave1Total ?? prev?.wave1Total ?? null,
+    wave1PlanPercent:
+      draft.wave1PlanPercent ?? prev?.wave1PlanPercent ?? null,
+    screenCompleted: draft.screenCompleted ?? prev?.screenCompleted ?? null,
+    screenTotal: draft.screenTotal ?? prev?.screenTotal ?? null,
+    screenWeekNew: draft.screenWeekNew ?? prev?.screenWeekNew ?? null,
+    screenWeekPlan: draft.screenWeekPlan ?? prev?.screenWeekPlan ?? null,
+    screenDone: draft.screenDone ?? prev?.screenDone ?? null,
+    screenAutomatable:
+      draft.screenAutomatable ?? prev?.screenAutomatable ?? null,
+    screenExcluded: draft.screenExcluded ?? prev?.screenExcluded ?? null,
   };
 }
 
@@ -322,14 +349,20 @@ export function applyDrafts(drafts: ParsedDraft[]): {
     if (!id) continue;
     // Previous period = the latest merged record of the SAME track strictly
     // before this one (taking earlier drafts of this run into account) —
-    // archived migration totals must not leak into the new-task track.
-    const track = draftTrack(draft);
+    // archived migration totals must not leak into the new-task track. Pure
+    // quality updates first inherit the latest prior period's track.
     const priorAll = [...merged, ...records].filter((r) => r.end < id);
+    const qualityPrev = [...priorAll].sort((a, b) => a.time - b.time).pop() ?? null;
+    const fallbackTrack =
+      qualityPrev?.track ??
+      (draft.completed === undefined && draft.total === undefined
+        ? "wave1"
+        : "migration");
+    const track = draftTrack(draft, fallbackTrack);
     const priorRecords = priorAll
       .filter((r) => r.track === track)
       .sort((a, b) => a.time - b.time);
     const prev = priorRecords[priorRecords.length - 1] ?? null;
-    const qualityPrev = [...priorAll].sort((a, b) => a.time - b.time).pop() ?? null;
     const record = draftToRecord(draft, prev, qualityPrev);
     if (!record) continue;
     if (merged.some((r) => r.id === id) || overridden.has(id)) {
